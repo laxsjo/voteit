@@ -139,6 +139,25 @@ serialized with `MeetingDetailSerializer`. Always responds with a single object 
 a list), or `[]` for session-authenticated requests. Required scope: `meeting.list`
 or `meeting.*`.
 
+### `AgendaItemsView` (`views/agenda_items.py`)
+
+`/token-api/agenda-items/` — read-only access to the agenda of the key's meeting.
+Serialized with the agenda app's own `AgendaItemListSerializer` (list, no body)
+and `AgendaItemSerializer` (retrieve, with body).
+
+| Action   | Path            | Scope                    |
+|----------|-----------------|--------------------------|
+| list     | `/`             | `agenda_items.list`      |
+| retrieve | `/{pk}/`        | `agenda_items.retrieve`  |
+| ongoing  | `/ongoing/`     | `agenda_items.ongoing`   |
+
+`list` takes a `state` filter (`AgendaItemFilterSet` in `filters.py`, reusing the
+`ChoiceInFilter` the invite filters use), comma-separated to match any of them.
+`private` is not among the choices.
+
+`ongoing` returns the items in state `ongoing`, ordered by `order`. Its own scope
+means a display can be issued a key carrying only `agenda_items.ongoing`.
+
 ### `InvitesView` (`views/invites.py`)
 
 `/token-api/invites/` — full CRUD on `MeetingInvite` objects limited to the key's
@@ -172,6 +191,25 @@ invite accepted by a current moderator is rejected, since the sync would remove 
 from them. The invite row is locked with `select_for_update` for the duration.
 
 ## Non-obvious design decisions
+
+**Agenda visibility is the queryset, nothing else.** The token API runs no `rules`
+checks — `MeetingAPIKeyScope` is the only permission class, and the key's system
+user holds no meeting roles, so no object-level predicate would pass anyway.
+`AgendaItemsView.get_queryset()` therefore excludes `private` items itself,
+matching what `AgendaViewSet.get_queryset()` grants a participant. Any future
+resource view must assume the same: its queryset is the whole visibility gate.
+
+**`ongoing` returns a list, and isn't called `current`.** Nothing in VoteIT
+enforces a single ongoing agenda item — `make_ongoing` has no uniqueness guard and
+`/api/agenda-items/bulk-change/` can set several at once. Returning one object
+would mean inventing a tie-break and silently hiding the rest, so the endpoint
+returns every ongoing item ordered by `order`. It also skips `filter_queryset()`
+so query params can't widen it. The action is named after the state for the same
+reason: "current" implies one, and in VoteIT it already means `Room.agenda_item`
+(see `voteit/room/CLAUDE.md`), a different notion that is per room and not exposed
+here. Renaming the action later would orphan `agenda_items.<action>` strings
+already stored in `MeetingAPIKey.scopes`, which `validate_api_key_scopes` rejects
+on the next save.
 
 **Auditlog actor patching.** Django's `AuditlogMiddleware` captures `request.user`
 before DRF's authentication runs, so the actor is initially `None` or anonymous.

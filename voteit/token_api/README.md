@@ -131,6 +131,72 @@ The moderator role can't be changed this way:
     ... ).status_code
     400
 
+## Agenda items
+
+`GET /token-api/agenda-items/` lists the agenda for the key's meeting. Private
+items are moderator-only drafts and are never exposed.
+
+    >>> agenda_obj, agenda_key = MeetingAPIKey.objects.create_key(
+    ...     name="Signage key",
+    ...     scopes=["agenda_items.*"],
+    ...     meeting=meeting,
+    ...     user=create_api_key_user(meeting),
+    ... )
+    >>> _ = meeting.agenda_items.create(title="Opening", state="closed")
+    >>> _ = meeting.agenda_items.create(title="Budget", state="ongoing")
+    >>> _ = meeting.agenda_items.create(title="Elections", state="upcoming")
+    >>> _ = meeting.agenda_items.create(title="Draft", state="private")
+    >>> client.credentials(HTTP_AUTHORIZATION=f"Api-Key {agenda_key}")
+    >>> agenda_url = reverse("token-api:agenda-items-list")
+    >>> [x["title"] for x in client.get(agenda_url).json()]
+    ['Opening', 'Budget', 'Elections']
+
+Filter with `state`, comma-separated to match any of them. `private` isn't a
+valid choice:
+
+    >>> [x["title"] for x in client.get(agenda_url, {"state": "ongoing,upcoming"}).json()]
+    ['Budget', 'Elections']
+    >>> client.get(agenda_url, {"state": "private"}).status_code
+    400
+
+## The agenda item being handled right now
+
+`GET /token-api/agenda-items/ongoing/` returns the items in state `ongoing`,
+ordered by `order`:
+
+    >>> ongoing_url = reverse("token-api:agenda-items-ongoing")
+    >>> [x["title"] for x in client.get(ongoing_url).json()]
+    ['Budget']
+
+It is named after the state it returns. "Current" is avoided because in VoteIT
+that refers to `Room.agenda_item`, the moderator-driven pointer the frontend
+renders — which is per room and not exposed through the token API.
+
+It is always a list. Nothing in VoteIT enforces that only one item is ongoing at
+a time, so it can hold zero, one or several — normally one:
+
+    >>> _ = meeting.agenda_items.create(title="Any other business", state="ongoing")
+    >>> [x["title"] for x in client.get(ongoing_url).json()]
+    ['Budget', 'Any other business']
+
+Each action has its own scope, so a display can be given a key that reads the
+ongoing items and nothing else:
+
+    >>> _, signage_key = MeetingAPIKey.objects.create_key(
+    ...     name="Display key",
+    ...     scopes=["agenda_items.ongoing"],
+    ...     meeting=meeting,
+    ...     user=create_api_key_user(meeting),
+    ... )
+    >>> client.credentials(HTTP_AUTHORIZATION=f"Api-Key {signage_key}")
+    >>> client.get(ongoing_url).status_code
+    200
+    >>> response = client.get(agenda_url)
+    >>> response.status_code
+    403
+    >>> "agenda_items.list" in response.json()["detail"]
+    True
+
 ## Revoking a key
 
 Call `DELETE /api/meeting-api-token/{prefix}/` as a meeting moderator.
